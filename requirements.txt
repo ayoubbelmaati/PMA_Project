@@ -1,0 +1,6 @@
+streamlit>=1.40
+chromadb>=0.5
+sentence-transformers>=3.0
+pymupdf4llm
+python-docx
+python-pptx

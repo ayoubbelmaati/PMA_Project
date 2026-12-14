@@ -1,0 +1,22 @@
+# Environnements Python
+.venv*/
+venv/
+venv315/
+
+# Cache Python
+__pycache__/
+*.pyc
+
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Données générées
+data/chroma/
+*.sqlite3
+*.db
+
+# Système et éditeur
+.DS_Store
+Thumbs.db
+.vscode/
