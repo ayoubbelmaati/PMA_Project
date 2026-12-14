@@ -29,10 +29,11 @@ def _format_project(data):
 
 def _gantt_instructions():
     return (
-        "Ajoute une section « Gantt numéroté » contenant un véritable planning visuel sous forme de "
-        "tableau Markdown avec exactement ces colonnes : numéro, tâche, début, fin, durée (jours), "
-        "responsable. Numérote les tâches dans l'ordre (01, 02, 03...). Les dates doivent être au "
-        "format AAAA-MM-JJ, cohérentes avec la date de début et la durée du projet. Signale les "
+        "OBLIGATOIRE : termine la réponse par une section 'Gantt numéroté' et son tableau Markdown, "
+        "car l'application transforme ce tableau en diagramme graphique animé. Utilise exactement "
+        "les colonnes : numéro | tâche | début | fin | durée (jours) | responsable. Donne au moins "
+        "une ligne par tâche planifiée et numérote dans l'ordre (01, 02, 03...). Les dates doivent "
+        "être au format AAAA-MM-JJ, cohérentes avec la date de début et la durée du projet. Signale les "
         "estimations et dépendances sans inventer de dates précises lorsque les informations manquent. "
         "Exemple de ligne : | 01 | Cadrer le besoin | 2026-01-05 | 2026-01-07 | 3 jours | Chef de projet |."
     )
@@ -44,13 +45,14 @@ def generate_plan(data, current_plan=None, requested_change=None):
         prompt = (
             f"Projet :\n{brief}\n\nPlan actuel à conserver et améliorer :\n{current_plan}\n\n"
             f"Modification demandée : {requested_change}\n\n"
-            "Réécris le plan complet, garde les parties valides et applique la modification. "
+            "Réécris le plan complet en 900 mots maximum, garde les parties valides, applique la modification "
+            "et ne laisse aucun titre sans contenu. "
             + _gantt_instructions()
         )
     else:
         prompt = (
             f"Établis un plan de projet complet de l'initialisation à la clôture pour ce projet :\n{brief}\n\n"
-            "Réponds en détail avec : périmètre et objectifs, hypothèses, phases, jalons, tâches avec "
+            "Réponds de façon structurée en 900 mots maximum avec : périmètre et objectifs, hypothèses, phases, jalons, tâches avec "
             "durées et responsables, ressources et coûts dans la limite du budget, risques avec "
             "probabilité/impact/traitement, contraintes et KPI. Indique les données à confirmer. "
             + _gantt_instructions()
@@ -101,42 +103,132 @@ def generate_plan(data, current_plan=None, requested_change=None):
         raise PlanError("Le service de génération est temporairement indisponible. Réessaie dans un instant.") from exc
     if answer.strip().startswith(NO_INFO_MESSAGE[:40]):
         raise PlanError("Les passages retrouvés ne détaillent pas assez cette demande. Essaie de préciser l'objectif du projet.")
-    return {"markdown": answer, "sources": get_sources(selected_hits)}
+    plan = {"markdown": answer, "sources": get_sources(selected_hits)}
+    return ensure_gantt(plan, data)
+
+
+def ensure_gantt(plan, project):
+    """Ajoute un calendrier estimatif si le LLM n'a pas rendu de tableau exploitable."""
+    markdown = plan.get("markdown", "")
+    if parse_gantt_tasks(markdown):
+        return plan
+
+    try:
+        starts = date.fromisoformat(str(project.get("starts_on", ""))[:10])
+    except ValueError:
+        starts = date.today()
+    duration = max(1, int(project.get("duration_days") or 30))
+    phases = [
+        "Cadrage et lancement du projet",
+        "Planification détaillée et mobilisation des ressources",
+        "Réalisation des livrables : " + (", ".join(project.get("deliverables", [])) or "livrables à confirmer"),
+        "Suivi, vérification et validation des livrables",
+        "Clôture et transfert du projet",
+    ]
+    task_count = min(len(phases), duration)
+    if task_count < len(phases):
+        phases = ["Plan consolidé : cadrage, planification, réalisation, validation et clôture"]
+        task_count = 1
+    base_days, extra_days = divmod(duration, task_count)
+    members = project.get("team") or []
+    owner = "À définir"
+    if members:
+        first_member = members[0]
+        owner = first_member.get("name") or first_member.get("role") or owner
+    rows = [
+        "| Numéro | Tâche | Début | Fin | Durée (jours) | Responsable |",
+        "|---|---|---|---|---:|---|",
+    ]
+    cursor = starts
+    for index, phase in enumerate(phases[:task_count]):
+        task_duration = base_days + (1 if index < extra_days else 0)
+        ends = cursor + timedelta(days=task_duration - 1)
+        rows.append(
+            f"| {index + 1:02d} | {phase} *(estimation à confirmer)* | "
+            f"{cursor.isoformat()} | {ends.isoformat()} | {task_duration} | {owner} |"
+        )
+        cursor = ends + timedelta(days=1)
+    gantt_section = "\n\n### Gantt numéroté\n\n" + "\n".join(rows)
+    return {**plan, "markdown": markdown.rstrip() + gantt_section, "gantt_estimated": True}
 
 
 def parse_gantt_tasks(markdown):
-    """Lit les lignes du tableau Gantt généré et ignore les dates invalides."""
+    """Lit le tableau Gantt malgré des variations mineures de titre et de format."""
     tasks = []
     in_gantt = False
+    found_gantt_heading = False
     for line in markdown.splitlines():
         stripped = line.strip()
         if re.match(r"^#{1,4}\s+.*gantt", stripped, re.IGNORECASE):
             in_gantt = True
+            found_gantt_heading = True
             continue
         if in_gantt and stripped.startswith("#"):
             break
-        if not in_gantt or "|" not in stripped:
+        if "|" not in stripped or (found_gantt_heading and not in_gantt):
             continue
         cells = [cell.strip().strip("*") for cell in stripped.strip("|").split("|")]
-        if len(cells) < 6 or not cells[0].isdigit():
+        if len(cells) < 6 or re.fullmatch(r"\s*[-: ]+\s*", "".join(cells)):
             continue
-        try:
-            starts = date.fromisoformat(cells[2][:10])
-            ends = date.fromisoformat(cells[3][:10])
-        except ValueError:
+
+        # Accepte les tableaux dont l'en-tête ou la numérotation varie légèrement.
+        first_cell = re.sub(r"[*`]", "", cells[0]).strip()
+        number_match = re.match(r"^(?:tâche\s*)?(\d{1,3})(?:\s*[.)-])?\s*$", first_cell, re.IGNORECASE)
+        if not number_match:
             continue
+        date_cells = []
+        for cell_index, cell in enumerate(cells):
+            date_match = re.search(r"\d{4}-\d{2}-\d{2}", cell)
+            if date_match:
+                try:
+                    date_cells.append((cell_index, date.fromisoformat(date_match.group(0))))
+                except ValueError:
+                    pass
+        if len(date_cells) < 2:
+            continue
+        start_index, starts = date_cells[0]
+        end_index, ends = date_cells[1]
+        if start_index == 1:
+            task_name = cells[1]
+        else:
+            task_name = next((cell for cell in cells[1:] if cell and not re.search(r"\d{4}-\d{2}-\d{2}", cell)), "Tâche")
+        owner = cells[-1] if cells[-1] else "À définir"
+        if owner == task_name or re.search(r"\d{4}-\d{2}-\d{2}", owner):
+            owner = "À définir"
         if ends < starts:
             continue
         tasks.append({
-            "number": cells[0].zfill(2), "task": cells[1],
+            "number": number_match.group(1).zfill(2), "task": task_name,
             "start": starts, "end": ends,
-            "duration": cells[4], "owner": cells[5],
+            "duration": cells[-2] if len(cells) >= 5 else "", "owner": owner,
         })
     return tasks
 
 
+def markdown_without_gantt(markdown):
+    """Retire la table Gantt du texte, car elle est rendue en graphique séparé."""
+    kept = []
+    skipping = False
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if re.match(r"^#{1,4}\s+.*gantt", stripped, re.IGNORECASE):
+            skipping = True
+            continue
+        if skipping and stripped.startswith("#"):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    while kept and re.match(r"^#{1,4}\s+", kept[-1].strip()):
+        kept.pop()
+        while kept and not kept[-1].strip():
+            kept.pop()
+    return "\n".join(kept).strip()
+
+
 def gantt_svg(markdown):
-    """Produit un Gantt SVG numéroté à partir du tableau du plan."""
+    """Produit un diagramme Gantt animé et numéroté à partir du plan."""
     tasks = parse_gantt_tasks(markdown)
     if not tasks:
         return ""
@@ -148,10 +240,15 @@ def gantt_svg(markdown):
     width, height = left + chart_width + 28, top + row_height * len(tasks) + 24
     parts = [
         f'<div style="width:100%;overflow-x:auto"><svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{width}px" height="{height}px" style="display:block" '
         f'viewBox="0 0 {width} {height}" role="img" aria-label="Diagramme de Gantt numéroté">',
         '<style>text{font-family:Arial,sans-serif;fill:#30223c}.grid{stroke:#ded8e5;stroke-width:1}'
-        '.bar{rx:6;ry:6}.axis{font-size:12px}.label{font-size:13px}</style>',
-        f'<text x="{left}" y="24" font-size="17" font-weight="700">Planning Gantt numéroté</text>',
+        '.separator{stroke:#ece7f1;stroke-width:1}'
+        '.bar{rx:7;ry:7}.axis{font-size:12px;fill:#655873}.label{font-size:13px;font-weight:600}'
+        '.owner{font-size:11px;fill:#786b83}.badge{fill:#5d0282}.badge-text{fill:#fff;font-size:11px;font-weight:700}</style>',
+        f'<text x="8" y="24" font-size="17" font-weight="700">Diagramme de Gantt · {len(tasks)} tâches</text>',
+        f'<text x="8" y="56" class="axis">TÂCHE / RESPONSABLE</text>',
+        f'<text x="{left}" y="56" class="axis">CALENDRIER</text>',
     ]
     for tick in range(5):
         day_offset = round((total_days - 1) * tick / 4)
@@ -162,15 +259,23 @@ def gantt_svg(markdown):
     palette = ["#6D28D9", "#0891B2", "#059669", "#D97706", "#DB2777"]
     for index, task in enumerate(tasks):
         y = top + index * row_height
-        label = html.escape(f"{task['number']} · {task['task'][:38]} — {task['owner'][:22]}")
+        label = html.escape(task["task"][:42])
+        owner = html.escape(task["owner"][:42])
         offset = (task["start"] - first).days
         duration = max(1, (task["end"] - task["start"]).days + 1)
         x = left + chart_width * offset / total_days
         bar_width = max(4, chart_width * duration / total_days)
         color = palette[index % len(palette)]
-        parts.append(f'<text class="label" x="8" y="{y+17}">{label}</text>')
-        parts.append(f'<rect class="bar" x="{x:.1f}" y="{y}" width="{bar_width:.1f}" height="23" fill="{color}"/>')
-        parts.append(f'<text x="{x+6:.1f}" y="{y+16}" style="fill:white;font-size:11px">{task["number"]}</text>')
+        parts.append(f'<circle class="badge" cx="20" cy="{y+10}" r="12"/>')
+        parts.append(f'<text class="badge-text" x="20" y="{y+14}" text-anchor="middle">{task["number"]}</text>')
+        parts.append(f'<text class="label" x="42" y="{y+6}">{label}</text>')
+        parts.append(f'<text class="owner" x="42" y="{y+22}">{owner}</text>')
+        parts.append(f'<line class="separator" x1="0" y1="{y+row_height-6}" x2="{width}" y2="{y+row_height-6}"/>')
+        parts.append(f'<rect class="bar" x="{x:.1f}" y="{y}" width="{bar_width:.1f}" height="23" fill="{color}">'
+                     f'<title>{task["number"]} · {label} · {task["start"]:%d/%m/%Y} – {task["end"]:%d/%m/%Y} · {owner}</title>'
+                     f'<animate attributeName="width" from="0" to="{bar_width:.1f}" dur="0.65s" '
+                     f'begin="{index * 0.08:.2f}s" fill="freeze"/></rect>')
+        parts.append(f'<text x="{x+6:.1f}" y="{y+16}" style="fill:white;font-size:11px;font-weight:700">{task["number"]}</text>')
     parts.append("</svg></div>")
     return "".join(parts)
 

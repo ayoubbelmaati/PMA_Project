@@ -1,7 +1,9 @@
 """Création, affichage, ajustement et export de plans projet."""
 from datetime import date
 import re
+from uuid import uuid4
 import streamlit as st
+import streamlit.components.v1 as components
 from services import plan as plan_service, projects
 
 def _lines(value):
@@ -41,7 +43,12 @@ def _discuss(project_id,name):
 def render_projects(client,user):
     st.title("Projets")
     st.caption("Crée un projet, génère son plan à partir des documents PM² et conserve les ajustements dans ton compte.")
-    with st.expander("Nouveau projet",expanded=not bool(projects.list_projects(client,user["id"]))):
+    try:
+        project_list = projects.list_projects(client,user["id"])
+    except Exception as exc:
+        project_list = []
+        st.error(f"Supabase ne répond pas pour charger les projets : {exc}")
+    with st.expander("Nouveau projet",expanded=not bool(project_list)):
         with st.form("new_project_form"):
             st.text_input("Nom du projet",key="new_project_name")
             st.text_area("Objectif",key="new_project_objective")
@@ -56,6 +63,7 @@ def render_projects(client,user):
             st.text_area("Risques déjà identifiés (un par ligne)",key="new_project_risks")
             submitted=st.form_submit_button("Générer le plan",type="primary",width="stretch")
         if submitted:
+            plan_generated=False
             try:
                 data=_project_from_form()
                 if not data["name"] or not data["objective"]:
@@ -63,17 +71,49 @@ def render_projects(client,user):
                 else:
                     with st.spinner("Recherche dans les documents et génération du plan…"):
                         plan_data=plan_service.generate_plan(data)
+                        plan_generated=True
                         data["plan"]=plan_data
+                        data["id"]=str(uuid4())
+                        st.session_state["pending_project_save"] = data
                         saved=projects.create_project(client,user["id"],data)
+                    st.session_state.pop("pending_project_save",None)
                     st.session_state["project_picker"]=saved["id"]
                     st.success("Projet enregistré avec son plan.")
                     st.rerun()
             except plan_service.PlanError as exc:
                 st.error(str(exc))
             except Exception as exc:
-                st.error(f"Impossible de créer le projet : {exc}")
+                if plan_generated:
+                    st.error(f"Le plan a été généré, mais Supabase n'a pas confirmé son enregistrement : {exc}")
+                    st.info("Le plan reste conservé dans cette session. Réessaie l'enregistrement sans relancer la génération.")
+                else:
+                    st.error(f"La génération du plan a échoué : {exc}")
 
-    project_list=projects.list_projects(client,user["id"])
+    pending = st.session_state.get("pending_project_save")
+    if pending:
+        st.subheader(pending["name"])
+        st.markdown(plan_service.markdown_without_gantt(pending["plan"]["markdown"]))
+        st.subheader("Planning du projet")
+        pending_tasks = plan_service.parse_gantt_tasks(pending["plan"]["markdown"])
+        components.html(
+            plan_service.gantt_svg(pending["plan"]["markdown"]),
+            height=max(300, 102 + 38 * len(pending_tasks)),
+            scrolling=True,
+        )
+        if st.button("Réessayer l'enregistrement du projet", key="retry_project_save"):
+            try:
+                with st.spinner("Vérification et enregistrement dans Supabase…"):
+                    saved = projects.get_project(client,user["id"],pending["id"])
+                    if saved is None:
+                        saved = projects.create_project(client,user["id"],pending)
+                st.session_state.pop("pending_project_save",None)
+                st.session_state["project_picker"]=saved["id"]
+                st.success("Projet enregistré avec son plan.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Supabase ne répond toujours pas. Le plan est gardé en session : {exc}")
+        return
+
     if not project_list:
         st.info("Aucun projet enregistré pour le moment.")
         return
@@ -84,17 +124,25 @@ def render_projects(client,user):
     selected_id=st.selectbox("Projet enregistré",list(by_id),format_func=lambda key:by_id[key]["name"],key="project_picker")
     project=by_id[selected_id]
     plan_data=project.get("plan") or {}
+    if plan_data.get("markdown"):
+        # Rattrape les plans déjà enregistrés sans tableau Gantt et garantit
+        # qu'un diagramme est affiché sans relancer le modèle.
+        plan_data=plan_service.ensure_gantt(plan_data,project)
     st.divider()
     st.header(project["name"])
     st.markdown(f"**Objectif :** {project.get('objective') or '—'}")
     st.markdown(f"**Début :** {project.get('starts_on') or '—'} · **Durée :** {project.get('duration_days') or '—'} jours · **Budget :** {project.get('budget') or 0:g}")
     if plan_data.get("markdown"):
-        st.markdown(plan_data["markdown"])
         gantt_chart = plan_service.gantt_svg(plan_data["markdown"])
+        st.markdown(plan_service.markdown_without_gantt(plan_data["markdown"]))
+        st.subheader("Planning du projet")
+        if plan_data.get("gantt_estimated"):
+            st.caption("Diagramme estimatif réparti sur la durée du projet, à confirmer avec l’équipe.")
         if gantt_chart:
-            st.html(gantt_chart)
+            tasks = plan_service.parse_gantt_tasks(plan_data["markdown"])
+            components.html(gantt_chart, height=max(300, 102 + 38 * len(tasks)), scrolling=True)
         else:
-            st.info("Le plan ne contient pas encore de tableau Gantt numéroté exploitable.")
+            st.warning("Impossible de tracer le planning à partir des données du projet.")
         if plan_data.get("sources"):
             st.caption("Sources : " + " · ".join(plan_data["sources"]))
         from services.plan import export_docx
