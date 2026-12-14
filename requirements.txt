@@ -1,6 +1,13 @@
-streamlit>=1.40
+streamlit>=1.56
 chromadb>=0.5
 sentence-transformers>=3.0
 pymupdf4llm
 python-docx
 python-pptx
+google-genai
+python-dotenv
+httpx
+supabase>=2.0,<3.0
+extra-streamlit-components>=0.1.80
+cryptography
+

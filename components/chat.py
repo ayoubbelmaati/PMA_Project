@@ -7,8 +7,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from components.styles import inject_css, logo
-from database import history
-from services import jobs            # générations en arrière-plan (RAG + Gemini)
+from services import history, jobs, sessions  # stockage Supabase et génération existante
 
 SUGGESTIONS = [
     (":material/event_note:", "Planifier mon projet",
@@ -24,26 +23,31 @@ SUGGESTIONS = [
 
 # ---------- Actions (callbacks des boutons) ----------
 def _logout():
-    st.session_state.clear()
+    sessions.clear()
 
 
 def _new_chat():
     st.session_state.conv_id = None
+    st.session_state.active_project_id = None
 
 
-def _open(conv_id: str):
+def _open(conv_id: str, project_id: str | None = None):
     st.session_state.conv_id = conv_id
+    st.session_state.active_project_id = project_id
 
 
-def _delete(conv_id: str, user: str):
-    jobs.cancel(conv_id, notice=False)       # annule une génération éventuelle
-    history.delete_conversation(conv_id, user)
+def _delete(conv_id: str, user_id: str):
+    jobs.cancel(conv_id, notice=False)
+    history.delete_conversation(sessions.current_client(), conv_id, user_id)
     if st.session_state.get("conv_id") == conv_id:
-        st.session_state.conv_id = None      # retour à l'écran d'accueil
+        st.session_state.conv_id = None
+        st.session_state.active_project_id = None
 
 
-def _stop(conv_id: str):
-    jobs.cancel(conv_id)
+def _stop(conv_id: str, user_id: str):
+    jobs.cancel(conv_id, notice=False)
+    history.add_message(sessions.current_client(), conv_id, user_id,
+                        "assistant", jobs.STOPPED_MESSAGE, [])
 
 
 def _ask(prompt: str):
@@ -119,7 +123,7 @@ def _show(m: dict, i: int):
         _copy_button(m["content"])                      # copier la réponse de PMA
 
 
-def _sidebar(user: str, conv_id):
+def _sidebar(user: str, user_id: str, client, conv_id):
     with st.sidebar:
         st.markdown(f'<div class="pma-brand">{logo(30)}<span class="pma-display">PMA</span></div>'
                     f'<div class="pma-acct"><span class="pma-avatar">{html.escape(user[0].upper())}</span>'
@@ -131,7 +135,7 @@ def _sidebar(user: str, conv_id):
                   on_click=_new_chat, use_container_width=True)
 
         st.markdown('<p class="pma-side-label">Récents</p>', unsafe_allow_html=True)
-        convs = history.list_conversations(user)
+        convs = history.list_conversations(client, user_id)
         if not convs:
             st.markdown('<p class="pma-side-empty">Tes conversations apparaîtront ici.</p>',
                         unsafe_allow_html=True)
@@ -139,14 +143,14 @@ def _sidebar(user: str, conv_id):
             prefix = "convactive" if c["id"] == conv_id else "conv"
             col_title, col_del = st.columns([5, 1], vertical_alignment="center")
             col_title.button(c["title"], key=f"{prefix}_{c['id']}", on_click=_open,
-                             args=(c["id"],), use_container_width=True)
+                             args=(c["id"], c.get("project_id")), use_container_width=True)
             col_del.button("", key=f"del_{c['id']}", icon=":material/delete:",
                            help="Supprimer cette conversation",
-                           on_click=_delete, args=(c["id"], user))
+                           on_click=_delete, args=(c["id"], user_id))
 
 
-def _welcome(user: str):
-    name = html.escape(st.session_state.get("user_name") or _first_name(user))
+def _welcome(user: str, display_name: str | None = None):
+    name = html.escape(display_name or st.session_state.get("user_name") or _first_name(user))
     st.markdown(f'<div class="pma-hello"><div class="pma-title">Bonjour {name}, '
                 'sur quoi travailles-tu ?</div>'
                 '<p>Pose ta question de gestion de projet. Pour les décisions importantes, '
@@ -160,20 +164,25 @@ def _welcome(user: str):
 
 
 @st.fragment(run_every=1)
-def _pending(conv_id: str):
+def _pending(conv_id: str, user_id: str):
     """Affiche l'attente + le bouton Arrêter, et surveille la fin de la génération."""
     if not jobs.is_running(conv_id):
         st.rerun()          # la réponse est enregistrée : on recharge la page pour l'afficher
     with st.container(key="msg_ai_live"):
         st.markdown("PMA réfléchit…")
         st.button("Arrêter la génération", key="stop", icon=":material/stop_circle:",
-                  on_click=_stop, args=(conv_id,))
+                  on_click=_stop, args=(conv_id, user_id))
 
 
 # ---------- Page ----------
 def render_chat():
     inject_css("chat")
-    user = st.session_state.user
+    user_record = sessions.current_user()
+    user = user_record["email"]
+    user_id = user_record["id"]
+    client = sessions.current_client()
+    metadata = user_record.get("user_metadata") or {}
+    display_name = metadata.get("first_name") or _first_name(user)
     st.session_state.setdefault("conv_id", None)
 
     busy = jobs.is_running(st.session_state.conv_id)
@@ -182,19 +191,36 @@ def render_chat():
         question = st.session_state.pop("pending", None)
     if question and not busy:
         if st.session_state.conv_id is None:
-            st.session_state.conv_id = history.create_conversation(user, _title(question))
-        history.add_message(st.session_state.conv_id, "user", question)
-        jobs.start(st.session_state.conv_id, question)
+            project_id = st.session_state.pop("project_id_for_chat", None)
+            st.session_state.active_project_id = project_id
+            st.session_state.conv_id = history.create_conversation(
+                client, user_id, _title(question), project_id=project_id
+            )
+        history.add_message(client, st.session_state.conv_id, user_id, "user", question)
+        model_question = question
+        project_id = st.session_state.get("active_project_id")
+        if project_id:
+            project = history.get_project_context(client, user_id, project_id)
+            plan_data = (project or {}).get("plan") or {}
+            if plan_data.get("markdown"):
+                model_question = (
+                    f"Projet : {project.get('name')}\nObjectif : {project.get('objective')}\n"
+                    f"Plan courant :\n{plan_data['markdown']}\n\nDemande : {question}"
+                )
+        session = client.auth.get_session()
+        jobs.start(st.session_state.conv_id, model_question, user_id, session.access_token)
 
     conv_id = st.session_state.conv_id
-    _sidebar(user, conv_id)
+    _sidebar(user, user_id, client, conv_id)
 
-    running = jobs.is_running(conv_id)       # avant de lire les messages (évite une course)
-    messages = history.get_messages(conv_id, user) if conv_id else []
+    running = jobs.is_running(conv_id)
+    messages = history.get_messages(client, conv_id, user_id) if conv_id else []
     if not messages:
-        _welcome(user)
+        _welcome(user, display_name)
     for i, m in enumerate(messages):
         _show(m, i)
 
     if running:
-        _pending(conv_id)
+        _pending(conv_id, user_id)
+
+

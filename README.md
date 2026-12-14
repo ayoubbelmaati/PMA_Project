@@ -23,7 +23,7 @@ PMA utilise le **RAG** (Retrieval-Augmented Generation) :
 - Gestion des pannes de l'API : nouvelles tentatives, modèle de secours, message clair
 - Indexation incrémentale des documents (seuls les fichiers nouveaux ou modifiés sont traités)
 
-> **Accès** : l'authentification est désactivée dans cette version. Le bouton « Se connecter » ouvre directement l'application avec un utilisateur de démonstration.
+**Accès** : inscription réservée aux adresses `@ece.fr` et `@edu.ece.fr`, avec mot de passe, code OTP par email et session personnelle.
 
 ## Stack technique
 
@@ -35,33 +35,37 @@ PMA utilise le **RAG** (Retrieval-Augmented Generation) :
 | Embeddings | `intfloat/multilingual-e5-small` (sentence-transformers) |
 | Base vectorielle | ChromaDB |
 | Modèle de langage | Google Gemini (SDK `google-genai`) |
-| Historique | SQLite |
+| Comptes et historique | Supabase Auth + PostgreSQL (RLS) |
 
 ## Structure du projet
 
 ```
 PMA_Project/
-├── app.py                  # Point d'entrée Streamlit
-├── requirements.txt        # Dépendances Python
-├── .env                    # Clé API (à créer, jamais versionné)
+├── app.py
+├── requirements.txt
+├── .streamlit/secrets.toml.example
 ├── components/
-│   ├── chat.py             # Page de chat
-│   ├── login.py            # Page d'accès
-│   └── styles.py           # CSS et logo
+│   ├── chat.py
+│   ├── login.py
+│   ├── projects.py
+│   └── styles.py
 ├── services/
-│   ├── ingest.py           # Indexation des documents
-│   ├── embeddings.py       # Modèle d'embeddings
-│   ├── vectorstore.py      # Accès à ChromaDB
-│   ├── rag.py              # Recherche et construction du contexte
-│   ├── llm.py              # Connexion à Gemini (retry, secours)
-│   └── jobs.py             # Générations en arrière-plan
-├── database/
-│   ├── core.py             # Connexion SQLite et création des tables
-│   └── history.py          # Conversations et messages
+│   ├── auth.py
+│   ├── sessions.py
+│   ├── history.py
+│   ├── projects.py
+│   ├── plan.py
+│   ├── jobs.py
+│   ├── ingest.py
+│   ├── embeddings.py
+│   ├── vectorstore.py
+│   ├── rag.py
+│   └── llm.py
+├── supabase_sql/       # SQL migration (avoid shadowing the Python package)
+├── database/          # Ancienne implémentation SQLite, inactive
 └── data/
-    ├── documents/          # Documents sources (PDF, DOCX, PPTX, TXT, MD)
-    │   └── openpm2/
-    └── chroma/             # Index vectoriel (généré, non versionné)
+    ├── documents/
+    └── chroma/        # Index vectoriel local
 ```
 
 ## Installation
@@ -204,7 +208,7 @@ python -m services.ingest --search "risques" --type openpm2
 - Quota gratuit de l'API Gemini : le nombre de questions par minute est limité.
 - Pas de mémoire de conversation : chaque question est traitée indépendamment.
 - PDF scannés non pris en charge (il faudrait un OCR).
-- Prototype : SQLite et ChromaDB en local ne conviennent pas à une forte charge.
+- Le plan gratuit de Supabase, l'envoi SMTP et les quotas Gemini ont des limites ; ChromaDB reste un index local.
 
 ## Contribuer
 
@@ -219,3 +223,24 @@ python -m services.ingest --search "risques" --type openpm2
 ## Équipe
 
 Groupe M1 PMF G1.4 – ECE – Projet P2027-2.
+
+
+## Comptes utilisateurs et données partagées
+
+L'application utilise Supabase Auth et Postgres. Chaque compte possède ses conversations, ses messages et ses projets. Les mots de passe sont gérés et hachés par Supabase Auth. Les tables utilisent les politiques Row Level Security définies dans `supabase_sql/schema.sql`.
+
+### Configuration locale
+
+1. Crée un projet Supabase gratuit et exécute `supabase_sql/schema.sql` dans **SQL Editor**.
+2. Dans **Authentication > Providers > Email**, active l'inscription email avec confirmation.
+3. Dans **Authentication > Email Templates > Confirm signup**, configure le modèle pour afficher le code OTP Supabase `{{ .Token }}` (et non seulement le lien de confirmation).
+4. Configure le SMTP dans Supabase pour l'envoi aux adresses ECE. Le SMTP par défaut de Supabase est limité aux destinataires préautorisés de l'équipe ; il ne convient pas à une inscription ouverte. Un fournisseur SMTP externe peut avoir une offre gratuite, sous réserve de ses quotas et de la vérification d'un domaine expéditeur.
+5. Copie `.streamlit/secrets.toml.example` vers `.streamlit/secrets.toml`, puis renseigne l'URL Supabase, la clé publishable/anon et une clé Fernet générée avec la commande indiquée. Ne configure jamais la clé `service_role` dans l'application.
+6. Sur Streamlit Community Cloud, ajoute les mêmes valeurs dans **App > Settings > Secrets**.
+
+Les secrets Supabase servent uniquement au client public de l'application ; l'isolation des lignes est imposée par RLS. Le secret Fernet chiffre le jeton de session conservé dans un cookie de 30 jours.
+
+L'historique SQLite local de l'ancienne version n'est pas importé automatiquement. L'application n'utilise plus cette base : les nouveaux échanges et projets sont enregistrés dans Supabase.
+
+
+

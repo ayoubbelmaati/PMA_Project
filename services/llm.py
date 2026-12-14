@@ -33,7 +33,7 @@ RETRYABLE_CODES = {429, 500, 503, 504}
 MAX_ATTEMPTS = 2              # tentatives par modèle
 BASE_DELAY = 2.0              # 2 s, puis 4 s...
 REQUEST_TIMEOUT_MS = 60_000   # 60 s max par appel Gemini
-MAX_OUTPUT_TOKENS = 4096      # monte à 8192 si les réponses sont encore coupées
+MAX_OUTPUT_TOKENS = 8192      # plafond augmenté pour les réponses et plans détaillés
 
 NO_INFO_MESSAGE = (
     "Je ne trouve pas suffisamment d'informations dans les documents "
@@ -60,7 +60,7 @@ Règles obligatoires :
    le permet.
 6. Ne confonds pas les informations des documents.
 7. Ne présente pas une hypothèse comme un fait.
-8. Sois concis : 250 mots maximum, sauf si la question demande un détail complet.
+8. Pour une question de fond, donne une réponse complète et détaillée, en visant 400 à 800 mots si le sujet le justifie. Pour une question simple, reste concis. Si une réponse longue ou un plan détaillé est demandé, développe les sections demandées sans limite de 250 mots, jusqu'à environ 1200 mots si nécessaire. Termine les phrases, tableaux et listes plutôt que de couper une partie en cours.
 """
 
 
