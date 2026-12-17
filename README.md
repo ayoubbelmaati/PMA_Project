@@ -68,110 +68,149 @@ PMA_Project/
     └── chroma/        # Index vectoriel local
 ```
 
-## Installation
+## Installation locale pas a pas
 
-### Prérequis
+Ce guide prepare une installation neuve sur le poste d'un membre du groupe. Une connexion Internet est necessaire pour installer les paquets, telecharger le modele d'embeddings et acceder a Gemini et Supabase.
 
-- **Python 3.12** (recommandé : le projet a été développé et testé avec cette version)
-- **Git**
-- Une **clé API Gemini** gratuite : https://aistudio.google.com → *API keys*
+### Prerequis
 
-### 1. Récupérer le projet
+- Python 3.12 et Git installes.
+- Une cle API Gemini personnelle.
+- L'acces au projet Supabase partage par le groupe (URL et cle publique/anon). Tous les membres doivent utiliser ce meme projet pour partager les donnees.
+- Une adresse e-mail `@ece.fr` ou `@edu.ece.fr` pour creer un compte PMA.
+
+Verifier les installations :
+
+```powershell
+py -3.12 --version
+git --version
+```
+
+Sur macOS ou Linux, verifier avec `python3.12 --version`.
+
+### 1. Recuperer le depot
+
+Remplacer `<URL_DU_DEPOT>` par l'URL Git communiquee par le groupe :
 
 ```bash
 git clone <URL_DU_DEPOT>
-cd <NOM_DU_DOSSIER>
+cd PMA_Project
 ```
 
-### 2. Créer l'environnement virtuel
+Si le dossier clone porte un autre nom, entrer dedans avec `cd <NOM_DU_DOSSIER>`.
 
-Windows (PowerShell) :
+### 2. Creer et activer l'environnement Python
+
+**Windows - PowerShell :**
 
 ```powershell
-python -m venv .venv312
-.venv312\Scripts\Activate.ps1
+py -3.12 -m venv .venv312
+.\.venv312\Scripts\Activate.ps1
 ```
 
-Si PowerShell refuse d'exécuter le script : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, puis réessayer.
+Si PowerShell bloque l'activation, autoriser les scripts pour le compte courant puis relancer :
 
-macOS / Linux :
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.\.venv312\Scripts\Activate.ps1
+```
+
+**macOS / Linux :**
 
 ```bash
 python3.12 -m venv .venv312
 source .venv312/bin/activate
 ```
 
-Le début de la ligne doit afficher `(.venv312)`.
+`python --version` doit indiquer Python 3.12 et le terminal doit afficher `(.venv312)`.
 
-### 3. Installer les dépendances
+### 3. Installer les dependances
+
+Avec l'environnement active :
 
 ```bash
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-Paquets principaux : `streamlit`, `chromadb`, `sentence-transformers`, `pymupdf4llm`, `pymupdf`, `python-docx`, `python-pptx`, `google-genai`, `python-dotenv`, `httpx`.
+L'installation de `sentence-transformers` peut telecharger PyTorch et prendre plusieurs minutes. Le modele multilingue est telecharge au premier indexage ou a la premiere recherche.
 
-La première installation télécharge `torch` (plusieurs centaines de Mo) : prévoir quelques minutes.
+### 4. Configurer Supabase (une fois pour le groupe)
 
-### 4. Configurer la clé API
+Dans le projet Supabase partage :
 
-Créer un fichier `.env` à la racine du projet :
+1. Ouvrir **SQL Editor** et executer dans cet ordre `supabase_sql/schema.sql`, puis `supabase_sql/project_risks.sql`.
+2. Dans **Authentication > Providers > Email**, activer l'inscription e-mail avec confirmation.
+3. Dans **Authentication > Email Templates > Confirm signup**, verifier que le message envoie le code OTP `{{ .Token }}`. PMA attend un code de 8 chiffres.
+4. Configurer SMTP dans Supabase pour envoyer les codes OTP. L'envoi par defaut peut etre limite aux membres du projet ; le responsable doit configurer un fournisseur SMTP et verifier le domaine expediteur pour ouvrir les inscriptions ECE.
+5. Recuperer l'URL et la cle publique **publishable/anon** dans les parametres API. Ne jamais utiliser la cle `service_role` dans l'application.
 
-```
-GEMINI_API_KEY=ta_cle_api
-GEMINI_MODEL=gemini-3.5-flash
-GEMINI_FALLBACK_MODEL=gemini-3.6-flash
-```
+Chaque membre cree ses secrets locaux :
 
-- Pas d'espaces autour du `=`, pas de guillemets.
-- Chaque membre utilise **sa propre clé**. Ne jamais partager ni commiter le fichier `.env`.
-- Les noms de modèles évoluent. Pour lister ceux accessibles avec ta clé :
+**Windows - PowerShell :**
 
-```python
-import os
-from dotenv import load_dotenv
-from google import genai
-
-load_dotenv()
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-for m in client.models.list():
-    if "generateContent" in (m.supported_actions or []):
-        print(m.name)
+```powershell
+Copy-Item .streamlit/secrets.toml.example .streamlit/secrets.toml
 ```
 
-### 5. Ajouter et indexer les documents
+**macOS / Linux :**
 
-Placer les documents dans `data/documents/`, dans un sous-dossier qui donne le type de source :
+```bash
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml
+```
 
-| Dossier | Contenu |
-|---|---|
-| `data/documents/openpm2/` | Documents Open PM² |
-| `data/documents/ece/` | Supports de cours ECE |
-| `data/documents/projet/` | Documents du projet |
+Ouvrir `.streamlit/secrets.toml`, remplacer les valeurs d'exemple par l'URL et la cle publique du groupe, puis generer une cle Fernet :
 
-Puis lancer l'indexation :
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Copier le resultat dans `SESSION_COOKIE_KEY`. Chaque membre peut generer sa propre cle. Ne jamais commiter `secrets.toml` ni publier ces valeurs.
+
+### 5. Configurer Gemini
+
+Creer `.env` a la racine du depot et remplacer l'exemple par sa cle personnelle obtenue dans Google AI Studio :
+
+```dotenv
+GEMINI_API_KEY=COLLER_ICI_SA_CLE_PERSONNELLE
+```
+
+Les noms de modele sont facultatifs : l'application utilise ses valeurs par defaut. Ne pas envoyer ni commiter `.env`.
+
+### 6. Indexer les documents sur ce poste
+
+Les documents doivent etre sous `data/documents/`, dans un sous-dossier `openpm2`, `ece`, `projet` ou `general`. Les fichiers PDF, DOCX, PPTX, TXT et Markdown sont pris en charge.
+
+Depuis la racine du depot :
 
 ```bash
 python -m services.ingest
 ```
 
-L'index est stocké dans `data/chroma/`. Il faut relancer la commande à chaque ajout ou modification de document. Pour tout reconstruire :
+L'index est local dans `data/chroma/` et n'est pas partage via Supabase : chaque ordinateur le construit une fois. Relancer cette commande apres l'ajout ou la modification de documents. Pour reconstruire l'index :
 
 ```bash
 python -m services.ingest --reset
 ```
 
-## Lancer l'application
+### 7. Demarrer PMA
 
-Depuis la racine du projet, avec l'environnement virtuel activé :
+Depuis la racine du depot, avec `.venv312` active :
 
 ```bash
 streamlit run app.py
 ```
 
-Ouvrir http://localhost:8501 puis cliquer sur « Se connecter ».
+Ouvrir l'adresse affichee dans le terminal, generalement <http://localhost:8501>. Creer un compte avec une adresse ECE, confirmer le code recu par e-mail, puis se connecter.
 
-La première question est plus lente : le modèle d'embeddings se charge à ce moment.
+### Fichiers locaux
+
+| Fichier ou dossier | Utilite | A commiter ? |
+|---|---|---|
+| `.env` | Cle Gemini personnelle | Non |
+| `.streamlit/secrets.toml` | Acces Supabase et cle du cookie | Non |
+| `.streamlit/secrets.toml.example` | Modele sans secrets | Oui |
+| `data/chroma/` | Index documentaire local | Non |
 
 ## Commandes utiles
 
@@ -223,24 +262,3 @@ python -m services.ingest --search "risques" --type openpm2
 ## Équipe
 
 Groupe M1 PMF G1.4 – ECE – Projet P2027-2.
-
-
-## Comptes utilisateurs et données partagées
-
-L'application utilise Supabase Auth et Postgres. Chaque compte possède ses conversations, ses messages et ses projets. Les mots de passe sont gérés et hachés par Supabase Auth. Les tables utilisent les politiques Row Level Security définies dans `supabase_sql/schema.sql`.
-
-### Configuration locale
-
-1. Crée un projet Supabase gratuit et exécute `supabase_sql/schema.sql` dans **SQL Editor**.
-2. Dans **Authentication > Providers > Email**, active l'inscription email avec confirmation.
-3. Dans **Authentication > Email Templates > Confirm signup**, configure le modèle pour afficher le code OTP Supabase `{{ .Token }}` (et non seulement le lien de confirmation).
-4. Configure le SMTP dans Supabase pour l'envoi aux adresses ECE. Le SMTP par défaut de Supabase est limité aux destinataires préautorisés de l'équipe ; il ne convient pas à une inscription ouverte. Un fournisseur SMTP externe peut avoir une offre gratuite, sous réserve de ses quotas et de la vérification d'un domaine expéditeur.
-5. Copie `.streamlit/secrets.toml.example` vers `.streamlit/secrets.toml`, puis renseigne l'URL Supabase, la clé publishable/anon et une clé Fernet générée avec la commande indiquée. Ne configure jamais la clé `service_role` dans l'application.
-6. Sur Streamlit Community Cloud, ajoute les mêmes valeurs dans **App > Settings > Secrets**.
-
-Les secrets Supabase servent uniquement au client public de l'application ; l'isolation des lignes est imposée par RLS. Le secret Fernet chiffre le jeton de session conservé dans un cookie de 30 jours.
-
-L'historique SQLite local de l'ancienne version n'est pas importé automatiquement. L'application n'utilise plus cette base : les nouveaux échanges et projets sont enregistrés dans Supabase.
-
-
-

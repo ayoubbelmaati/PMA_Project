@@ -1,10 +1,11 @@
 """Création, affichage, ajustement et export de plans projet."""
-from datetime import date
+from datetime import date, timedelta
 import re
 from uuid import uuid4
+import altair as alt
 import streamlit as st
-import streamlit.components.v1 as components
 from services import plan as plan_service, projects
+from components.styles import inject_css
 
 def _lines(value):
     return [line.strip() for line in value.splitlines() if line.strip()]
@@ -26,6 +27,7 @@ def _project_from_form():
         "name":st.session_state["new_project_name"].strip(),
         "objective":st.session_state["new_project_objective"].strip(),
         "context":st.session_state["new_project_context"].strip(),
+        "methodology":st.session_state["new_project_methodology"],
         "starts_on":st.session_state["new_project_start"].isoformat(),
         "duration_days":int(st.session_state["new_project_duration"]),
         "budget":float(st.session_state["new_project_budget"]),
@@ -40,8 +42,63 @@ def _discuss(project_id,name):
     st.session_state["workspace_page"]="Chat"
     st.session_state["pending"]=f"Je veux discuter et améliorer le plan du projet « {name} ». Propose des pistes d’amélioration."
 
+def _select_project(project_id):
+    st.session_state["project_picker"]=str(project_id)
+
+def _gantt_chart_rows(tasks):
+    rows=[]
+    for task in tasks:
+        rows.append({
+            "number": task["number"],
+            "label": f"{task['number']} · {task['task']}",
+            "task": task["task"],
+            "owner": task["owner"],
+            # Vega-Lite attend des dates ISO dans les données inline. Les objets
+            # datetime.date deviennent sinon des objets {year, month, date} sans
+            # être interprétés comme des valeurs temporelles par le navigateur.
+            "start": task["start"].isoformat(),
+            "end": task["end"].isoformat(),
+            "end_exclusive": (task["end"] + timedelta(days=1)).isoformat(),
+            "duration": task["duration"],
+        })
+    return rows
+
+def _render_gantt(markdown):
+    tasks=plan_service.parse_gantt_tasks(markdown)
+    if not tasks:
+        st.warning("Le planning ne contient aucune tâche datée à afficher.")
+        return
+    rows=_gantt_chart_rows(tasks)
+    chart=(
+        alt.Chart(alt.Data(values=rows))
+        .mark_bar(cornerRadius=6, height=22)
+        .encode(
+            x=alt.X("start:T", title="Calendrier", axis=alt.Axis(format="%d/%m/%Y")),
+            x2=alt.X2("end_exclusive:T"),
+            y=alt.Y(
+                "label:N", title=None,
+                sort=alt.SortField(field="number", order="ascending"),
+                axis=alt.Axis(labelLimit=420),
+            ),
+            color=alt.Color("number:N", legend=None, scale=alt.Scale(scheme="tableau10")),
+            tooltip=[
+                alt.Tooltip("number:N", title="N°"),
+                alt.Tooltip("task:N", title="Tâche"),
+                alt.Tooltip("owner:N", title="Responsable"),
+                alt.Tooltip("start:T", title="Début", format="%d/%m/%Y"),
+                alt.Tooltip("end:T", title="Fin", format="%d/%m/%Y"),
+                alt.Tooltip("duration:N", title="Durée (jours)"),
+            ],
+        )
+        .properties(height=max(150, min(600, len(rows) * 42)))
+        .configure_view(stroke=None)
+        .configure_axis(gridColor="#E6DDEE", domainColor="#E6DDEE")
+    )
+    st.altair_chart(chart, width="stretch", alt="Planning Gantt numéroté avec tâches, dates et responsables")
+
 def render_projects(client,user):
-    st.title("Projets")
+    inject_css("projects")
+    st.title("Gestion de votre projet")
     st.caption("Crée un projet, génère son plan à partir des documents PM² et conserve les ajustements dans ton compte.")
     try:
         project_list = projects.list_projects(client,user["id"])
@@ -53,6 +110,12 @@ def render_projects(client,user):
             st.text_input("Nom du projet",key="new_project_name")
             st.text_area("Objectif",key="new_project_objective")
             st.text_area("Contexte",key="new_project_context")
+            st.selectbox(
+                "Méthodologie de gestion",
+                list(plan_service.METHODOLOGY_GUIDANCE),
+                key="new_project_methodology",
+                help="La méthode choisie guidera les phases, les tâches, les jalons et le calendrier générés.",
+            )
             col_a,col_b,col_c=st.columns(3)
             col_a.date_input("Date de début",value=date.today(),key="new_project_start")
             col_b.number_input("Durée (jours)",min_value=1,value=30,key="new_project_duration")
@@ -94,12 +157,7 @@ def render_projects(client,user):
         st.subheader(pending["name"])
         st.markdown(plan_service.markdown_without_gantt(pending["plan"]["markdown"]))
         st.subheader("Planning du projet")
-        pending_tasks = plan_service.parse_gantt_tasks(pending["plan"]["markdown"])
-        components.html(
-            plan_service.gantt_svg(pending["plan"]["markdown"]),
-            height=max(300, 102 + 38 * len(pending_tasks)),
-            scrolling=True,
-        )
+        _render_gantt(pending["plan"]["markdown"])
         if st.button("Réessayer l'enregistrement du projet", key="retry_project_save"):
             try:
                 with st.spinner("Vérification et enregistrement dans Supabase…"):
@@ -121,28 +179,43 @@ def render_projects(client,user):
     selected_key=st.session_state.get("project_picker")
     if selected_key not in by_id:
         st.session_state["project_picker"]=str(project_list[0]["id"])
-    selected_id=st.selectbox("Projet enregistré",list(by_id),format_func=lambda key:by_id[key]["name"],key="project_picker")
+    selected_id=st.session_state["project_picker"]
+    st.subheader("Mes projets")
+    for row_start in range(0,len(project_list),2):
+        columns=st.columns(2)
+        for column, item in zip(columns,project_list[row_start:row_start+2]):
+            item_id=str(item["id"])
+            with column.container(border=True):
+                st.markdown(f"**{item['name']}**")
+                st.caption((item.get("objective") or "Objectif à préciser")[:150])
+                st.caption(f"Début : {item.get('starts_on') or 'Non renseigné'} · {item.get('duration_days') or '—'} jours · {item.get('budget') or 0:,.0f} budget prévu")
+                st.button(
+                    "Projet sélectionné" if item_id==selected_id else "Ouvrir le projet",
+                    key=f"open_project_{item_id}",
+                    icon=":material/check:" if item_id==selected_id else ":material/arrow_forward:",
+                    type="primary" if item_id==selected_id else "secondary",
+                    width="stretch", on_click=_select_project, args=(item_id,),
+                )
     project=by_id[selected_id]
     plan_data=project.get("plan") or {}
-    if plan_data.get("markdown"):
-        # Rattrape les plans déjà enregistrés sans tableau Gantt et garantit
-        # qu'un diagramme est affiché sans relancer le modèle.
-        plan_data=plan_service.ensure_gantt(plan_data,project)
+    if isinstance(plan_data, str):
+        plan_data={"markdown": plan_data}
+    # Rattrape les plans incomplets et crée un calendrier estimatif si absent.
+    plan_data=plan_service.ensure_gantt(plan_data,project)
     st.divider()
-    st.header(project["name"])
-    st.markdown(f"**Objectif :** {project.get('objective') or '—'}")
-    st.markdown(f"**Début :** {project.get('starts_on') or '—'} · **Durée :** {project.get('duration_days') or '—'} jours · **Budget :** {project.get('budget') or 0:g}")
+    with st.container(border=True):
+        st.header(project["name"])
+        st.markdown(f"**Objectif :** {project.get('objective') or '—'}")
+        if plan_data.get("methodology"):
+            st.markdown(f"**Méthodologie :** {plan_data['methodology']}")
+        st.markdown(f"**Début :** {project.get('starts_on') or '—'} · **Durée :** {project.get('duration_days') or '—'} jours · **Budget :** {project.get('budget') or 0:g}")
     if plan_data.get("markdown"):
-        gantt_chart = plan_service.gantt_svg(plan_data["markdown"])
         st.markdown(plan_service.markdown_without_gantt(plan_data["markdown"]))
-        st.subheader("Planning du projet")
-        if plan_data.get("gantt_estimated"):
-            st.caption("Diagramme estimatif réparti sur la durée du projet, à confirmer avec l’équipe.")
-        if gantt_chart:
-            tasks = plan_service.parse_gantt_tasks(plan_data["markdown"])
-            components.html(gantt_chart, height=max(300, 102 + 38 * len(tasks)), scrolling=True)
-        else:
-            st.warning("Impossible de tracer le planning à partir des données du projet.")
+    st.subheader("Diagramme de Gantt du projet")
+    if plan_data.get("gantt_estimated"):
+        st.caption("Diagramme estimatif réparti sur la durée du projet, à confirmer avec l'équipe.")
+    _render_gantt(plan_data["markdown"])
+    if plan_data.get("markdown"):
         if plan_data.get("sources"):
             st.caption("Sources : " + " · ".join(plan_data["sources"]))
         from services.plan import export_docx
@@ -161,7 +234,8 @@ def render_projects(client,user):
             else:
                 try:
                     with st.spinner("Mise à jour du plan à partir des documents PM²…"):
-                        revised=plan_service.generate_plan(project,current_plan=plan_data["markdown"],requested_change=change.strip())
+                        project_for_plan={**project,"methodology":plan_data.get("methodology","PM² (prédictif)")}
+                        revised=plan_service.generate_plan(project_for_plan,current_plan=plan_data["markdown"],requested_change=change.strip())
                         projects.update_plan(client,user["id"],selected_id,revised)
                     st.success("Le plan a été mis à jour.")
                     st.rerun()

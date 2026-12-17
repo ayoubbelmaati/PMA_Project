@@ -3,6 +3,9 @@ import streamlit as st
 from components.chat import render_chat
 from components.login import render_login
 from components.projects import render_projects
+from components.navigation import render_navigation, render_profile
+from components.risk_manager import render_risk_manager
+from components.analytics import render_analytics
 from services import auth, sessions
 
 st.set_page_config(page_title="PMA",page_icon="🤖",layout="wide",initial_sidebar_state="expanded")
@@ -20,13 +23,17 @@ if not is_authenticated:
     render_login()
 else:
     user=sessions.current_user()
-    page=st.sidebar.radio("Espace",["Chat","Projets"],key="workspace_page")
+    page=render_navigation()
     if page=="Chat":
         render_chat()
     else:
         with st.sidebar:
-            st.markdown(f"Connecté : {user['email']}")
-            st.button("Se déconnecter",key="logout_projects",icon=":material/logout:",
-                      on_click=sessions.clear,width="stretch")
-        render_projects(sessions.current_client(),user)
+            render_profile(user)
+        client=sessions.current_client()
+        if page=="Projets":
+            render_projects(client,user)
+        elif page=="Risk Manager":
+            render_risk_manager(client,user)
+        elif page=="Analytics & KPI":
+            render_analytics(client,user)
 

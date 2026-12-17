@@ -11,6 +11,31 @@ class PlanError(Exception):
     pass
 
 
+METHODOLOGY_GUIDANCE = {
+    "PM² (prédictif)": "Organise le projet autour de l'initiation, la planification, l'exécution, le suivi et contrôle transversal, puis la clôture, avec des jalons de décision.",
+    "Cascade (Waterfall)": "Planifie des phases séquentielles : besoins, conception, réalisation, vérification/recette, déploiement et clôture. Fais valider les livrables avant le passage à la phase suivante.",
+    "Cycle en V": "Relie chaque niveau de spécification à son niveau de test : besoins/recette, architecture/tests système, conception/tests d'intégration, développement/tests unitaires. Planifie les validations correspondantes.",
+    "Agile — Scrum": "Travaille par incréments en sprints : vision et backlog produit, planification de sprint, réalisation et tests, revue, rétrospective, puis livraison. Indique les hypothèses de durée des sprints.",
+    "Agile — Kanban": "Organise un flux continu avec étapes explicites du backlog à la livraison, limites de travaux en cours, validation continue et suivi du délai de cycle. Ne crée pas de sprints fixes.",
+    "Hybride (prédictif + Agile)": "Combine des jalons et validations de gouvernance prédictifs avec des lots de réalisation itératifs. Indique clairement quelles parties suivent chaque approche.",
+}
+
+
+def _methodology_profile(methodology):
+    value = (methodology or "PM² (prédictif)").casefold()
+    if "scrum" in value:
+        return "scrum"
+    if "kanban" in value:
+        return "kanban"
+    if "cycle en v" in value or value.strip() == "v":
+        return "v"
+    if "waterfall" in value or "cascade" in value:
+        return "waterfall"
+    if "hybride" in value or "hybrid" in value:
+        return "hybrid"
+    return "pm2"
+
+
 def _format_project(data):
     team = "; ".join(
         f"{person.get('name', '')} ({person.get('role', 'rôle à préciser')})"
@@ -23,7 +48,9 @@ def _format_project(data):
         f"Contexte : {data.get('context', '')}\nDate de début : {data.get('starts_on', 'à définir')}\n"
         f"Durée : {data.get('duration_days', 'à définir')} jours\nBudget : {data.get('budget', 'à définir')}\n"
         f"Équipe et rôles : {team}\nLivrables : {deliverables}\n"
-        f"Contraintes : {data.get('constraints', 'aucune précisée')}\nRisques initiaux : {risks}"
+        f"Contraintes : {data.get('constraints', 'aucune précisée')}\nRisques initiaux : {risks}\n"
+        f"Méthodologie choisie : {data.get('methodology', 'PM² (prédictif)')}\n"
+        f"Règles de planification à suivre : {METHODOLOGY_GUIDANCE.get(data.get('methodology'), 'Suis la méthode choisie par la personne; si sa structure est inconnue, signale les phases et pratiques à confirmer au lieu de les présenter comme des exigences établies.')}"
     )
 
 
@@ -46,7 +73,8 @@ def generate_plan(data, current_plan=None, requested_change=None):
             f"Projet :\n{brief}\n\nPlan actuel à conserver et améliorer :\n{current_plan}\n\n"
             f"Modification demandée : {requested_change}\n\n"
             "Réécris le plan complet en 900 mots maximum, garde les parties valides, applique la modification "
-            "et ne laisse aucun titre sans contenu. "
+            "et ne laisse aucun titre sans contenu. Respecte la méthodologie choisie dans les faits du projet "
+            "et rappelle-la clairement au début du plan. "
             + _gantt_instructions()
         )
     else:
@@ -55,12 +83,13 @@ def generate_plan(data, current_plan=None, requested_change=None):
             "Réponds de façon structurée en 900 mots maximum avec : périmètre et objectifs, hypothèses, phases, jalons, tâches avec "
             "durées et responsables, ressources et coûts dans la limite du budget, risques avec "
             "probabilité/impact/traitement, contraintes et KPI. Indique les données à confirmer. "
+            "Rappelle la méthodologie retenue au début. Fais correspondre les phases, les tâches et le calendrier à cette méthode. "
             + _gantt_instructions()
         )
     queries = [
         "PM² gestion de projet cycle de vie phases gouvernance rôles artefacts livrables jalons "
         "planification risques qualité suivi contrôle clôture ressources et indicateurs",
-        f"{data.get('name', '')} {data.get('objective', '')[:220]} risques livrables calendrier "
+        f"{data.get('methodology', 'PM²')} {data.get('name', '')} {data.get('objective', '')[:220]} risques livrables calendrier "
         "ressources responsabilités planning projet PM²",
     ]
     hits = []
@@ -103,12 +132,18 @@ def generate_plan(data, current_plan=None, requested_change=None):
         raise PlanError("Le service de génération est temporairement indisponible. Réessaie dans un instant.") from exc
     if answer.strip().startswith(NO_INFO_MESSAGE[:40]):
         raise PlanError("Les passages retrouvés ne détaillent pas assez cette demande. Essaie de préciser l'objectif du projet.")
-    plan = {"markdown": answer, "sources": get_sources(selected_hits)}
+    plan = {
+        "markdown": answer,
+        "sources": get_sources(selected_hits),
+        "methodology": data.get("methodology", "PM² (prédictif)"),
+    }
     return ensure_gantt(plan, data)
 
 
 def ensure_gantt(plan, project):
     """Ajoute un calendrier estimatif si le LLM n'a pas rendu de tableau exploitable."""
+    methodology = project.get("methodology") or plan.get("methodology") or "PM² (prédictif)"
+    plan = {**plan, "methodology": methodology}
     markdown = plan.get("markdown", "")
     if parse_gantt_tasks(markdown):
         return plan
@@ -118,36 +153,75 @@ def ensure_gantt(plan, project):
     except ValueError:
         starts = date.today()
     duration = max(1, int(project.get("duration_days") or 30))
-    phases = [
-        "Cadrage et lancement du projet",
-        "Planification détaillée et mobilisation des ressources",
-        "Réalisation des livrables : " + (", ".join(project.get("deliverables", [])) or "livrables à confirmer"),
-        "Suivi, vérification et validation des livrables",
-        "Clôture et transfert du projet",
-    ]
-    task_count = min(len(phases), duration)
-    if task_count < len(phases):
-        phases = ["Plan consolidé : cadrage, planification, réalisation, validation et clôture"]
-        task_count = 1
-    base_days, extra_days = divmod(duration, task_count)
+    deliverables = project.get("deliverables") or []
+    deliverable_label = ", ".join(deliverables) or "livrables à confirmer"
+    profile = _methodology_profile(methodology)
+    schedules = {
+        "pm2": [
+            ("Initiation et cadrage", 0, .15),
+            ("Planification et validation du plan", .15, .35),
+            (f"Exécution : {deliverable_label}", .35, .80),
+            ("Suivi, contrôle et recette", .80, .95),
+            ("Clôture et transfert", .95, 1),
+        ],
+        "waterfall": [
+            ("Expression et validation des besoins", 0, .15),
+            ("Conception et architecture", .15, .35),
+            (f"Réalisation : {deliverable_label}", .35, .75),
+            ("Vérification, tests et recette", .75, .95),
+            ("Déploiement et clôture", .95, 1),
+        ],
+        "v": [
+            ("Analyse des besoins et critères de recette", 0, .15),
+            ("Architecture et tests système", .15, .35),
+            (f"Conception détaillée et réalisation : {deliverable_label}", .35, .70),
+            ("Tests unitaires, intégration et système", .70, .90),
+            ("Recette utilisateur et déploiement", .90, 1),
+        ],
+        "scrum": [
+            ("Vision produit et backlog initial", 0, .18),
+            ("Préparation et planification des sprints", .12, .25),
+            (f"Sprints : réalisation et tests des incréments ({deliverable_label})", .20, .80),
+            ("Revues de sprint, retours et recette", .65, .95),
+            ("Mise en production et rétrospective finale", .90, 1),
+        ],
+        "kanban": [
+            ("Définition du flux et constitution du backlog", 0, .18),
+            (f"Réalisation continue des éléments : {deliverable_label}", .15, .90),
+            ("Revue et tests continus", .15, .95),
+            ("Livraisons progressives et validation", .65, 1),
+            ("Bilan du flux et clôture", .90, 1),
+        ],
+        "hybrid": [
+            ("Cadrage et jalons de gouvernance", 0, .15),
+            ("Architecture et plan de référence", .10, .30),
+            (f"Lots itératifs : réalisation des livrables ({deliverable_label})", .25, .80),
+            ("Validations, recette et jalons de décision", .75, .95),
+            ("Mise en service et clôture", .93, 1),
+        ],
+    }
+    phases = schedules.get(profile, schedules["pm2"])
     members = project.get("team") or []
     owner = "À définir"
     if members:
         first_member = members[0]
-        owner = first_member.get("name") or first_member.get("role") or owner
+        name, role = first_member.get("name"), first_member.get("role")
+        owner = f"{name} ({role})" if name and role else name or role or owner
     rows = [
         "| Numéro | Tâche | Début | Fin | Durée (jours) | Responsable |",
         "|---|---|---|---|---:|---|",
     ]
     cursor = starts
-    for index, phase in enumerate(phases[:task_count]):
-        task_duration = base_days + (1 if index < extra_days else 0)
-        ends = cursor + timedelta(days=task_duration - 1)
+    for index, (phase, start_fraction, end_fraction) in enumerate(phases):
+        start_offset = min(duration - 1, int(start_fraction * duration))
+        end_offset = min(duration - 1, max(start_offset, int(end_fraction * duration + .999999) - 1))
+        task_start = starts + timedelta(days=start_offset)
+        ends = starts + timedelta(days=end_offset)
+        task_duration = (ends - task_start).days + 1
         rows.append(
             f"| {index + 1:02d} | {phase} *(estimation à confirmer)* | "
-            f"{cursor.isoformat()} | {ends.isoformat()} | {task_duration} | {owner} |"
+            f"{task_start.isoformat()} | {ends.isoformat()} | {task_duration} | {owner} |"
         )
-        cursor = ends + timedelta(days=1)
     gantt_section = "\n\n### Gantt numéroté\n\n" + "\n".join(rows)
     return {**plan, "markdown": markdown.rstrip() + gantt_section, "gantt_estimated": True}
 
@@ -287,6 +361,8 @@ def export_docx(project, plan):
     document = Document()
     document.add_heading(project.get("name") or "Plan de projet", 0)
     document.add_paragraph(project.get("objective") or "")
+    if plan.get("methodology"):
+        document.add_paragraph(f"Méthodologie : {plan['methodology']}")
     markdown = plan.get("markdown", "")
     in_gantt = False
     for line in markdown.splitlines():

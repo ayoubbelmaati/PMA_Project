@@ -1,5 +1,6 @@
 """Inscription ECE, confirmation OTP et connexion Supabase."""
 import html
+from pathlib import Path
 import streamlit as st
 from components.styles import inject_css, logo
 from services import auth, sessions
@@ -58,10 +59,11 @@ def render_login():
     inject_css("login")
     error=st.session_state.pop("auth_error",None)
     if error: st.error(error)
-    left,right=st.columns([1.15,1],gap="large")
+    left,right=st.columns([1.08,.92],gap="large",vertical_alignment="center")
     with left: st.markdown(_hero(),unsafe_allow_html=True)
     with right:
         with st.container(key="loginbox"):
+            st.image(str(Path(__file__).resolve().parent.parent / "assets" / "ece-logo.svg"), width=190)
             st.markdown(f'<div class="pma-form-logo">{logo(56)}</div>',unsafe_allow_html=True)
             if st.session_state.get("signup_email"):
                 email=html.escape(st.session_state["signup_email"])

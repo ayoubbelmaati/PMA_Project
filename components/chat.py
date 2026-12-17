@@ -6,26 +6,11 @@ import re
 import streamlit as st
 import streamlit.components.v1 as components
 
-from components.styles import inject_css, logo
+from components.styles import inject_css
+from components.navigation import render_profile
 from services import history, jobs, sessions  # stockage Supabase et génération existante
 
-SUGGESTIONS = [
-    (":material/event_note:", "Planifier mon projet",
-     "Aide-moi à construire un plan de projet avec jalons et livrables."),
-    (":material/warning:", "Identifier les risques",
-     "Quels sont les principaux risques de mon projet et comment les traiter ?"),
-    (":material/groups:", "Préparer une réunion",
-     "Aide-moi à préparer l’ordre du jour d’une réunion de suivi."),
-    (":material/summarize:", "Rédiger un reporting",
-     "Aide-moi à rédiger un rapport d’avancement hebdomadaire."),
-]
-
-
 # ---------- Actions (callbacks des boutons) ----------
-def _logout():
-    sessions.clear()
-
-
 def _new_chat():
     st.session_state.conv_id = None
     st.session_state.active_project_id = None
@@ -48,10 +33,6 @@ def _stop(conv_id: str, user_id: str):
     jobs.cancel(conv_id, notice=False)
     history.add_message(sessions.current_client(), conv_id, user_id,
                         "assistant", jobs.STOPPED_MESSAGE, [])
-
-
-def _ask(prompt: str):
-    st.session_state.pending = prompt
 
 
 # ---------- Helpers d'affichage ----------
@@ -125,12 +106,6 @@ def _show(m: dict, i: int):
 
 def _sidebar(user: str, user_id: str, client, conv_id):
     with st.sidebar:
-        st.markdown(f'<div class="pma-brand">{logo(30)}<span class="pma-display">PMA</span></div>'
-                    f'<div class="pma-acct"><span class="pma-avatar">{html.escape(user[0].upper())}</span>'
-                    f'<span class="pma-mail" title="{html.escape(user)}">{html.escape(user)}</span></div>',
-                    unsafe_allow_html=True)
-        st.button("Se déconnecter", key="logout", icon=":material/logout:",
-                  on_click=_logout, use_container_width=True)
         st.button("Nouvelle conversation", key="newchat", icon=":material/add:", type="primary",
                   on_click=_new_chat, use_container_width=True)
 
@@ -147,6 +122,7 @@ def _sidebar(user: str, user_id: str, client, conv_id):
             col_del.button("", key=f"del_{c['id']}", icon=":material/delete:",
                            help="Supprimer cette conversation",
                            on_click=_delete, args=(c["id"], user_id))
+        render_profile(user)
 
 
 def _welcome(user: str, display_name: str | None = None):
@@ -155,14 +131,6 @@ def _welcome(user: str, display_name: str | None = None):
                 'sur quoi travailles-tu ?</div>'
                 '<p>Pose ta question de gestion de projet. Pour les décisions importantes, '
                 'vérifie la réponse avec ton superviseur.</p></div>', unsafe_allow_html=True)
-    with st.container(key="suggest"):
-        for row in (SUGGESTIONS[:2], SUGGESTIONS[2:]):
-            cols = st.columns(2)
-            for col, (icon, label, prompt) in zip(cols, row):
-                col.button(f"{icon} {label}", key=f"sg_{label}", on_click=_ask,
-                           args=(prompt,), use_container_width=True)
-
-
 @st.fragment(run_every=1)
 def _pending(conv_id: str, user_id: str):
     """Affiche l'attente + le bouton Arrêter, et surveille la fin de la génération."""
